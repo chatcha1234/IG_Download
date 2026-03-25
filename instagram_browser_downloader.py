@@ -219,17 +219,49 @@ def post_has_people(page: Page) -> bool:
     return False
 
 
-def check_face_in_image(filepath: Path) -> bool:
-    """Use OpenCV to detect if an image contains a human face."""
+def check_face_in_image(filepath: Path, min_face_ratio: float = 0.05) -> bool:
+    """Use OpenCV DNN face detector to check if an image contains a human face.
+
+    Args:
+        filepath: Path to image file.
+        min_face_ratio: Minimum face width as fraction of image width (default 5%).
+            Filters out tiny false-positive detections.
+    """
     try:
         import cv2
         img = cv2.imread(str(filepath))
         if img is None:
             return False
-        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
-        faces = cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(30, 30))
-        return len(faces) > 0
+        h, w = img.shape[:2]
+        min_face_px = int(w * min_face_ratio)
+
+        # Use DNN face detector (much more accurate than Haar cascade)
+        script_dir = Path(__file__).resolve().parent
+        model_path = str(script_dir / "models" / "res10_300x300_ssd_iter_140000_fp16.caffemodel")
+        config_path = str(script_dir / "models" / "deploy.prototxt")
+
+        try:
+            net = cv2.dnn.readNetFromCaffe(config_path, model_path)
+        except Exception:
+            # Fallback to Haar cascade if DNN model not available
+            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+            faces = cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=8, minSize=(min_face_px, min_face_px))
+            return len(faces) > 0
+
+        blob = cv2.dnn.blobFromImage(img, 1.0, (300, 300), (104.0, 177.0, 123.0))
+        net.setInput(blob)
+        detections = net.forward()
+
+        for i in range(detections.shape[2]):
+            confidence = detections[0, 0, i, 2]
+            if confidence > 0.6:
+                box = detections[0, 0, i, 3:7] * [w, h, w, h]
+                x1, y1, x2, y2 = box.astype(int)
+                face_w = x2 - x1
+                if face_w >= min_face_px:
+                    return True
+        return False
     except ImportError:
         logger.warning("OpenCV not installed, skipping face check. Install with: pip install opencv-python")
         return True
