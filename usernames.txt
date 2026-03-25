@@ -1,0 +1,4 @@
+# Add one public Instagram username per line.
+# Example:
+# model_one
+# model_two

@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+downloads/
+.browser-session/
+instaloader-session-*.txt
