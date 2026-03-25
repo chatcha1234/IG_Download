@@ -42,6 +42,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                         help="Directory to persist browser session/cookies.")
     parser.add_argument("--headless", action="store_true", default=True)
     parser.add_argument("--no-headless", dest="headless", action="store_false")
+    parser.add_argument("--people-only", action="store_true", default=False,
+                        help="Only download posts that contain people (uses IG alt text detection).")
+    parser.add_argument("--face-check", action="store_true", default=False,
+                        help="Post-download face detection filter using OpenCV (removes images without faces).")
     parser.add_argument("--log-level", default="INFO",
                         choices=["DEBUG", "INFO", "WARNING", "ERROR"])
     return parser.parse_args(argv)
@@ -194,6 +198,45 @@ def extract_post_date(page: Page) -> Optional[datetime]:
     return None
 
 
+PEOPLE_KEYWORDS = [
+    "people", "person", "selfie", "man", "woman", "boy", "girl",
+    "child", "baby", "kid", "adult", "closeup", "close-up",
+    "standing", "sitting", "posing",
+]
+
+
+def post_has_people(page: Page) -> bool:
+    """Check if the current post page has people based on Instagram's auto-generated alt text."""
+    imgs = page.locator("img")
+    for i in range(imgs.count()):
+        img = imgs.nth(i)
+        parent_role = img.evaluate("el => el.closest('[role]')?.getAttribute('role')") or ""
+        if parent_role != "presentation":
+            continue
+        alt = (img.get_attribute("alt") or "").lower()
+        if any(kw in alt for kw in PEOPLE_KEYWORDS):
+            return True
+    return False
+
+
+def check_face_in_image(filepath: Path) -> bool:
+    """Use OpenCV to detect if an image contains a human face."""
+    try:
+        import cv2
+        img = cv2.imread(str(filepath))
+        if img is None:
+            return False
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+        faces = cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(30, 30))
+        return len(faces) > 0
+    except ImportError:
+        logger.warning("OpenCV not installed, skipping face check. Install with: pip install opencv-python")
+        return True
+    except Exception:
+        return False
+
+
 def extract_image_urls_from_post(page: Page, post_url: str) -> List[str]:
     full_url = post_url if post_url.startswith("http") else f"https://www.instagram.com{post_url}"
     page.goto(full_url, wait_until="domcontentloaded", timeout=60000)
@@ -287,6 +330,8 @@ def download_profile(
     scroll_delay: float,
     download_delay: float,
     max_age_days: int = 730,
+    people_only: bool = False,
+    face_check: bool = False,
 ) -> None:
     user_dir = output_dir / username
     user_dir.mkdir(parents=True, exist_ok=True)
@@ -327,6 +372,14 @@ def download_profile(
             logger.info("[%s] No images found in post %s (may be video)", username, shortcode)
             continue
 
+        # People filter: check alt text before downloading
+        if people_only and not post_has_people(page):
+            logger.info("[%s] Skipping %s — no people detected in alt text", username, shortcode)
+            continue
+
+        # Build date prefix for filename
+        date_prefix = post_date.strftime("%Y-%m-%d") + "_" if post_date else ""
+
         for img_index, img_url in enumerate(image_urls, start=1):
             ext = "jpg"
             url_ext_match = re.search(r'\.(jpg|jpeg|png|webp)', img_url, re.I)
@@ -335,11 +388,16 @@ def download_profile(
                 if ext == "jpeg":
                     ext = "jpg"
 
-            filename = f"{shortcode}_{img_index:02d}.{ext}"
+            filename = f"{date_prefix}{shortcode}_{img_index:02d}.{ext}"
             filepath = user_dir / filename
 
             result = download_image(img_url, filepath)
             if result:
+                # Post-download face check
+                if face_check and not check_face_in_image(filepath):
+                    logger.info("  No face detected, removing: %s", filepath.name)
+                    filepath.unlink()
+                    continue
                 downloaded += 1
             elif filepath.exists():
                 skipped += 1
@@ -421,7 +479,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 download_profile(
                     page, username, output_dir,
                     args.max_posts, args.scroll_delay, args.download_delay,
-                    args.max_age_days,
+                    args.max_age_days, args.people_only, args.face_check,
                 )
             except Exception as exc:
                 logger.exception("[%s] Unexpected error: %s", username, exc)
