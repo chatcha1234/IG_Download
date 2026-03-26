@@ -2,4 +2,5 @@ __pycache__/
 *.pyc
 downloads/
 .browser-session/
+.remini-session/
 instaloader-session-*.txt

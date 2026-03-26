@@ -23,7 +23,10 @@ Download **only image posts** from public Instagram accounts — designed for pr
 ## Installation
 
 ```bash
+# 1. Install Python dependencies
 pip install -r requirements.txt
+
+# 2. Install Playwright browser engine
 playwright install chromium
 ```
 
